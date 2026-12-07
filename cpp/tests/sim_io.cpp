@@ -9,8 +9,9 @@
 
 #include "ft_sensor.hpp"
 #include "robot_io.hpp"
+#include "ui_link.hpp"
 
-class FRRobot {};
+struct Robot::Impl {};
 
 namespace {
 const double Q0[6] = {10.5, -75.2, 100.3, -110.0, -80.0, 30.0};
@@ -63,6 +64,10 @@ int Robot::servo_start() { return 0; }
 int Robot::servo_end() { return 0; }
 int Robot::servo_j(const Vec6& q, double, double, double) {
   g_cmd.push_back(q);
+  if (g_cmd.size() % 5 == 0 && ui::active()) {   // web UI (fr5_web --sim): show the fake robot
+    Vec6 a = actual_q();
+    ui::send(fmt("{\"type\": \"q\", \"q\": [%.4f, %.4f, %.4f, %.4f, %.4f, %.4f]}", a[0], a[1], a[2], a[3], a[4], a[5]));
+  }
   return 0;
 }
 Vec6 Robot::actual_q() {
@@ -79,8 +84,9 @@ int Robot::soft_limits(double neg[6], double pos[6]) {
 void Robot::close() {
   if (!open_) return;
   open_ = false;
-  const char* path = getenv("SIM_OUT");
-  FILE* f = fopen(path ? path : "sim_cpp.txt", "w");
+  const char* path = getenv("SIM_OUT");   // set by sim_compare.py; not in the web UI demo
+  if (!path) return;
+  FILE* f = fopen(path, "w");
   for (auto& q : g_cmd) fprintf(f, "%.12f %.12f %.12f %.12f %.12f %.12f\n", q[0], q[1], q[2], q[3], q[4], q[5]);
   fclose(f);
 }

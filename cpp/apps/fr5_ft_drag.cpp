@@ -34,6 +34,7 @@
 #include "realtime.hpp"
 #include "robot_io.hpp"
 #include "tuner.hpp"
+#include "ui_link.hpp"
 #include "util.hpp"
 
 namespace {
@@ -86,8 +87,8 @@ constexpr double TRACK_SLOW_DEG = 2.0; // robot off the commanded path by more -
 constexpr double DELAY_SLOW_S = 0.28;  // robot following later than this -> slow down
 constexpr double TRACK_STOP_DEG = 8.0; // actual vs closest recent command -> stop (3 in a row)
 constexpr double LAG_WINDOW_S = 1.0;   // how far back commands are compared
-constexpr double RADIUS_MM = 500.0;    // default for --radius
-constexpr double TILT_LIMIT_DEG = 120.0;   // tool z axis may tilt this far from its start
+constexpr double RADIUS_MM = 0.0;      // default for --radius, 0 = off (was 500)
+constexpr double TILT_LIMIT_DEG = 0.0;     // tool z axis may tilt this far from its start, 0 = off (was 120)
 constexpr double JOINT_MARGIN_DEG = 5.0;   // every joint stops this far inside the soft limits
 constexpr double JUMP_DEG = 5.0;       // one IK step moving a joint more = IK jump -> refused
 constexpr double SING_DEG = 10.0;      // keep |q5| and |q3| (mod 180) at least this far from 0
@@ -241,8 +242,8 @@ int main(int argc, char** argv) {
       int err = robot->connect(ap.str("--ip"));
       if (err) {
         robot.reset();
-        throw Fatal(fmt("cannot connect to the robot at %s (SDK error %d)\n"
-                        "  -> network/IP, or controller firmware too old for this SDK (needs the CNDE port 20005)",
+        throw Fatal(fmt("cannot connect to the robot at %s (error %d: -2 state port 20004, -4 XML-RPC 20003)\n"
+                        "  -> check the cable / PC IP 192.168.58.x / controller power",
                         ap.str("--ip").c_str(), err));
       }
       sleep_s(0.5);
@@ -285,6 +286,7 @@ int main(int argc, char** argv) {
     int over = 0;
     double delay_ms = 0.0, raw_lag = 0.0, spd = 1.0;   // spd: joint speed cap scale (robot behind -> <1)
     std::set<std::string> limits;                       // which limits acted (status line)
+    std::set<std::string> ui_limits;                    // same, for the web UI (25 Hz)
     const size_t hist_len = (size_t)(LAG_WINDOW_S * RATE_HZ);
     std::deque<Vec6> hist;                              // recent joint commands
     if (robot) {
@@ -310,6 +312,11 @@ int main(int argc, char** argv) {
 
     Vec3 v = Vec3::Zero(), w = Vec3::Zero();           // v: base [m/s], w: tool [rad/s]
     Tuner tuner(P, TUNE_FILE);
+    if (ui::active())
+      ui::send(fmt("{\"type\": \"drag_info\", \"grip_mm\": [%.1f, %.1f, %.1f], \"sensor_mm\": [%.1f, %.1f, %.1f], "
+                   "\"dry\": %s, \"schema\": %s}",
+                   GRIP_MM[0], GRIP_MM[1], GRIP_MM[2], SENSOR_ORIGIN_MM[0], SENSOR_ORIGIN_MM[1], SENSOR_ORIGIN_MM[2],
+                   dry ? "true" : "false", Tuner::schema_json().c_str()));
     tuner.print_all();
     printf("%s\n", TUNE_HELP);
     bool wobble_on = !ap.on("--no-antiwobble");
@@ -431,7 +438,8 @@ int main(int argc, char** argv) {
           limits.insert("radius");
         }
         Mat3 R_new = R_t * exp_so3(w * dt);                    // rotate about tool axes
-        if (deg(std::acos(std::clamp(R_new.col(2).dot(R0.col(2)), -1.0, 1.0))) > TILT_LIMIT_DEG) {
+        if (TILT_LIMIT_DEG > 0 &&
+            deg(std::acos(std::clamp(R_new.col(2).dot(R0.col(2)), -1.0, 1.0))) > TILT_LIMIT_DEG) {
           R_new = R_t;
           w.setZero();
           limits.insert("tilt");
@@ -528,6 +536,7 @@ int main(int argc, char** argv) {
                 tau_g[2], deg(w[0]), deg(w[1]), deg(w[2]), boost[2], q6c, q6a);
       }
       worst = std::max(worst, busy);
+      if (ui::active()) ui_limits.insert(limits.begin(), limits.end());   // before the status line clears them
       ++n;
       if (n % status_every == 0 && !tuner.status) {
         limits.clear();
@@ -552,6 +561,19 @@ int main(int argc, char** argv) {
                f_tool[0], f_tool[1], f_tool[2], tau_g[0], tau_g[1], tau_g[2], v.norm() * 1e3, deg(w.norm()),
                std::max(boost.maxCoeff(), boost_v.maxCoeff()), extra.c_str(), busy * 1e3, worst * 1e3);
         worst = 0.0;
+      }
+
+      if (n % 5 == 0 && ui::active()) {                // web UI: 25 Hz live values
+        std::string lim;
+        for (auto& l : ui_limits) lim += (lim.empty() ? "" : ", ") + json_str(l);
+        ui_limits.clear();
+        ui::send(fmt("{\"type\": \"drag\", \"F\": [%.2f, %.2f, %.2f], \"T\": [%.3f, %.3f, %.3f], \"v\": %.1f, "
+                     "\"w\": %.1f, \"moved\": %.1f, \"rot\": %.1f, \"lag\": %.2f, \"delay\": %.0f, \"spd\": %.2f, "
+                     "\"damp\": %.1f, \"ms\": %.2f, \"wobble\": %s, \"limits\": [%s]}",
+                     f_tool[0], f_tool[1], f_tool[2], tau_g[0], tau_g[1], tau_g[2], v.norm() * 1e3, deg(w.norm()),
+                     robot ? (pG - pG0).norm() : 0.0, robot ? deg(rot_err(R_t, R0).norm()) : 0.0, lag, delay_ms, spd,
+                     std::max(boost.maxCoeff(), boost_v.maxCoeff()), busy * 1e3, wobble_on ? "true" : "false",
+                     lim.c_str()));
       }
 
       t_next += dt;

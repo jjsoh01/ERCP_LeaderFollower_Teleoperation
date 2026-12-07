@@ -1,6 +1,7 @@
 #include "tuner.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include <thread>
 #include <unistd.h>
 
+#include "ui_link.hpp"
 #include "util.hpp"
 
 const char* const P_NAMES[P_COUNT] = {
@@ -185,7 +187,43 @@ std::vector<std::string> KeyReader::keys() {
 }
 
 // ---- Tuner ----------------------------------------------------------------------
-Tuner::Tuner(Params& P, std::string file) : P_(P), start_(P), file_(std::move(file)) {}
+Tuner::Tuner(Params& P, std::string file) : P_(P), start_(P), file_(std::move(file)) {
+  if (ui::active()) ui::send(values_json());
+}
+
+bool Tuner::set(const std::string& name, double x) {
+  int id = p_index(name);
+  if (id < 0 || !std::isfinite(x)) return false;
+  double lo, hi;
+  limits_of((PId)id, lo, hi);
+  P_[id] = (id == P_RADIUS && x <= 0) ? 0.0 : std::clamp(x, lo, hi);
+  for (int i = 0; i < N_ITEMS; ++i)
+    if (TUNE_ITEMS[i].id == id) printf("==== %s\n", line(i).c_str());
+  return true;
+}
+
+std::string Tuner::values_json() const {
+  std::string o = "{\"type\": \"params\", \"P\": {", st = "\"start\": {";
+  for (int i = 0; i < P_COUNT; ++i) {
+    o += fmt("%s\"%s\": %.6g", i ? ", " : "", P_NAMES[i], P_[i]);
+    st += fmt("%s\"%s\": %.6g", i ? ", " : "", P_NAMES[i], start_[i]);
+  }
+  return o + "}, " + st + "}}";
+}
+
+std::string Tuner::schema_json() {
+  std::string o = "[";
+  for (int i = 0; i < N_ITEMS; ++i) {
+    const TuneItem& it = TUNE_ITEMS[i];
+    double lo, hi;
+    limits_of(it.id, lo, hi);
+    o += fmt("%s{\"name\": \"%s\", \"key\": %s, \"unit\": %s, \"meaning\": %s, \"lo\": %g, \"hi\": %g, "
+             "\"mul\": %s, \"step\": %g}",
+             i ? ", " : "", P_NAMES[it.id], json_str(it.key).c_str(), json_str(it.unit).c_str(),
+             json_str(it.meaning).c_str(), lo, hi, it.mul ? "true" : "false", it.step);
+  }
+  return o + "]";
+}
 
 std::string Tuner::line(int i) const {
   const TuneItem& it = TUNE_ITEMS[i];
@@ -214,6 +252,21 @@ void Tuner::save() const {
 
 std::set<std::string> Tuner::poll() {
   std::set<std::string> acts;
+  bool changed = false;
+  for (const std::string& msg : ui::poll()) {   // web UI: {"cmd": "set", "name": .., "value": ..} ...
+    try {
+      Json j = Json::parse(msg);
+      const Json* c = j.get("cmd");
+      if (!c || c->t != Json::Str) continue;
+      const std::string& cmd = c->s;
+      if (cmd == "set") changed |= set(j.at("name").s, j.at("value").num());
+      else if (cmd == "save") save();
+      else if (cmd == "revert") { P_ = start_; changed = true; printf("==== reverted to the start values\n"); }
+      else if (cmd == "quit" || cmd == "bias" || cmd == "wobble") acts.insert(cmd);
+      else if (cmd == "params") changed = true;
+    } catch (const std::exception&) {
+    }
+  }
   for (const std::string& c : kb_.keys()) {
     PId id = TUNE_ITEMS[sel_].id;
     if (c == "q" || c == "\x1b" || c == "\x03") {
@@ -252,8 +305,11 @@ std::set<std::string> Tuner::poll() {
       limits_of(id, lo, hi);
       P_[id] = (id == P_RADIUS && x == 0) ? 0.0 : std::clamp(x, lo, hi);
       printf("==== %s\n", line(sel_).c_str());
+      changed = true;
     }
+    if (c == "r") changed = true;
   }
+  if (changed && ui::active()) ui::send(values_json());
   fflush(stdout);
   return acts;
 }

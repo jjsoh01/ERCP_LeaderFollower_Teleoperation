@@ -44,6 +44,7 @@ std::string vstr(const Eigen::MatrixBase<D>& v, int prec) {
 }
 std::string tuple_str(const int* v, int n);   // "(1, -1, 1)"
 bool file_exists(const std::string& path);
+std::string json_str(const std::string& s);   // quoted + escaped JSON string
 
 // ---- command line (minimal argparse) ----------------------------------------
 class Args {
@@ -51,7 +52,7 @@ class Args {
   Args(std::string prog, std::string desc) : prog_(std::move(prog)), desc_(std::move(desc)) {}
   void flag(const std::string& name, const std::string& help);
   void opt(const std::string& name, const std::string& def, const std::string& help);
-  void parse(int argc, char** argv);   // exits on -h or error
+  void parse(int argc, char** argv);   // exits on -h or error; --describe prints the options as JSON
   bool on(const std::string& name) const;
   bool given(const std::string& name) const;   // option given on the command line
   std::string str(const std::string& name) const;

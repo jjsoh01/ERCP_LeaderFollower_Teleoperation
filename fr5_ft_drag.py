@@ -93,8 +93,8 @@ TRACK_SLOW_DEG = 2.0     # robot off the commanded path by more than this -> slo
 DELAY_SLOW_S = 0.28      # robot following later than this (normal ~0.17-0.2 s) -> slow down
 TRACK_STOP_DEG = 8.0     # actual vs closest recent command -> stop (3 cycles in a row)
 LAG_WINDOW_S = 1.0       # how far back commands are compared (robot follows ServoJ with a delay)
-RADIUS_MM = 500.0        # default for --radius: grip point stays within this distance of its start
-TILT_LIMIT_DEG = 120.0   # tool z axis may tilt this far from its start direction
+RADIUS_MM = 0.0          # default for --radius: grip point stays within this distance of its start, 0 = off (was 500)
+TILT_LIMIT_DEG = 0.0     # tool z axis may tilt this far from its start direction, 0 = off (was 120)
 JOINT_MARGIN_DEG = 5.0   # every joint stops this far inside the controller soft limits
 JUMP_DEG = 5.0           # one IK step moving a joint more than this = IK jump -> refused
 SING_DEG = 10.0          # keep |q5| and |q3| (mod 180) at least this far from 0
@@ -941,7 +941,7 @@ def main():
                         pG_new = pG0 + off * (r_cap / np.linalg.norm(off))
                     limits.add("radius")
                 R_new = R_t @ exp_so3(w * dt)                   # rotate about tool axes
-                if np.degrees(np.arccos(np.clip(R_new[:, 2] @ R0[:, 2], -1, 1))) > TILT_LIMIT_DEG:
+                if TILT_LIMIT_DEG > 0 and np.degrees(np.arccos(np.clip(R_new[:, 2] @ R0[:, 2], -1, 1))) > TILT_LIMIT_DEG:
                     R_new, w = R_t, np.zeros(3)
                     limits.add("tilt")
                 p_fl = pG_new - R_new @ (G * 1000.0)             # flange target keeps grip fixed

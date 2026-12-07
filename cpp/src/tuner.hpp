@@ -45,6 +45,10 @@ class Tuner {
   void save() const;
   std::set<std::string> poll();      // actions for the loop: quit, bias, wobble
   bool status = true;
+  // web UI: set one value by name (clamped like the keys); false if the name is unknown
+  bool set(const std::string& name, double value);
+  std::string values_json() const;   // {"type": "params", "P": {...}, "start": {...}}
+  static std::string schema_json();  // tunable items with unit, meaning, range, step
  private:
   Params& P_;
   Params start_;

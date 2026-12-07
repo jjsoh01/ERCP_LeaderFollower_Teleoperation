@@ -14,3 +14,6 @@ ft_tune.json
 .idea/
 *.swp
 .DS_Store
+
+# FR5 meshes from Fairino (no license declared upstream): fetched by cpp/web/fetch_model.sh
+cpp/web/model/

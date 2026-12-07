@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FR5 핸드가이딩 콘솔</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.min.js" } }</script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="mark"></span>FR5<span class="brand-sub">F/T 핸드가이딩 콘솔</span></div>
+  <div class="pills">
+    <div class="pill" id="pill-link"><i></i><span>서버 연결 중</span></div>
+    <div class="pill" id="pill-robot"><i></i><span>로봇 확인 중</span></div>
+    <div class="pill" id="pill-proc"><i></i><span>대기</span></div>
+  </div>
+  <a class="ext" id="fairino-link" href="#" target="_blank" rel="noopener">Fairino 웹 UI ↗</a>
+</header>
+
+<aside class="col left">
+  <section>
+    <h2><b>01</b>모드</h2>
+    <div id="modes" class="modes"></div>
+  </section>
+  <section class="grow">
+    <h2><b>02</b>옵션 <span class="hint" id="opt-prog"></span></h2>
+    <div id="options" class="options"></div>
+  </section>
+  <section class="run">
+    <div class="cmdline" id="cmdline"></div>
+    <div class="run-buttons">
+      <button id="btn-start" class="btn-start">실행</button>
+      <button id="btn-stop" class="btn-stop" disabled>정지</button>
+    </div>
+    <button id="btn-kill" class="btn-kill" hidden>응답 없음: 강제 종료</button>
+    <p class="note">정지 = Ctrl+C. 프로그램이 로봇을 멈추고 서보 모드를 끝냅니다. 비상정지 버튼은 항상 손 가까이에.</p>
+  </section>
+</aside>
+
+<main class="view">
+  <div id="scene"></div>
+  <div class="overlay tl">
+    <table class="joints" id="joints"></table>
+    <div class="tcp" id="tcp"></div>
+  </div>
+  <div class="overlay tr view-buttons">
+    <button data-view="iso" class="on">ISO</button>
+    <button data-view="front">정면</button>
+    <button data-view="side">측면</button>
+    <button data-view="top">위</button>
+    <button id="btn-trail" title="손잡이 지나간 경로">경로</button>
+  </div>
+  <div class="overlay bl" id="pose-src"></div>
+  <div class="overlay br legend"><span class="lg-force"></span>힘 (1 cm = 1 N)</div>
+</main>
+
+<section class="console">
+  <div class="console-head">
+    <h2><b>04</b>출력</h2>
+    <label class="keys" title="여기에 포커스를 두면 누른 키가 프로그램에 그대로 전달됩니다 (터미널과 같음)">
+      <input id="keybox" placeholder="키 입력 (클릭 후 h, s, q ...)" autocomplete="off" spellcheck="false">
+    </label>
+    <button id="btn-clear" class="ghost">지우기</button>
+  </div>
+  <pre id="log"></pre>
+</section>
+
+<aside class="col right">
+  <section>
+    <h2><b>03</b>라이브 <span class="hint" id="live-state">핸드가이딩 실행 시 표시</span></h2>
+    <div class="ft" id="ft"></div>
+    <div class="stats" id="stats"></div>
+    <div class="chips" id="limits"></div>
+  </section>
+  <section class="grow tune-section">
+    <h2>튜닝 <span class="hint" id="tune-state"></span></h2>
+    <div class="tune-actions">
+      <button id="t-save" title="ft_tune.json에 저장, 다음 실행 때 자동으로 불러옴">저장</button>
+      <button id="t-revert" title="이번 실행을 시작했을 때 값으로">되돌리기</button>
+      <button id="t-bias" title="손 떼고 누르세요">센서 영점</button>
+      <button id="t-wobble" title="흔들림 억제 켜기/끄기">흔들림 억제</button>
+    </div>
+    <div id="tune" class="tune"></div>
+  </section>
+</aside>
+
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

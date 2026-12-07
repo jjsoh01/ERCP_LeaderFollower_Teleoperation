@@ -286,11 +286,16 @@ Wrench FTSensor::set_bias(int n) {
   Wrench acc{};
   bias = Wrench{};
   int k = 0;
+  double t_good = now();
   while (k < n) {
     check_stop();
     if (auto d = read_ft()) {
       for (int i = 0; i < 6; ++i) acc[i] += d->ft[i];
       ++k;
+      t_good = now();
+    } else if (now() - t_good > 3.0) {   // the Python version waits forever here
+      throw Fatal("F/T sensor on " + port + " gives no replies (3 s)\n"
+                  "  -> sensor power / RS485 wiring; check with: cpp/build/alrobot_ft --raw");
     }
   }
   for (int i = 0; i < 6; ++i) bias[i] = acc[i] / n;

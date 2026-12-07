@@ -1,13 +1,12 @@
-// Thin wrapper over the Fairino C++ SDK: only the calls these programs need.
-// Everything SDK-specific lives in robot_io.cpp, so another SDK version (or a different
-// transport) only needs this one file changed.
+// Robot connection: only the calls these programs need.
+// Two interchangeable implementations (chosen in CMakeLists.txt):
+//   robot_io.cpp      built-in: XML-RPC on 20003 + state stream on 20004 (like Python SDK 2.2.1)
+//   robot_io_sdk.cpp  official Fairino C++ SDK (needs firmware with CNDE port 20005)
 #pragma once
 #include <memory>
 #include <string>
 
 #include "util.hpp"
-
-class FRRobot;
 
 class Robot {
  public:
@@ -26,7 +25,8 @@ class Robot {
   int soft_limits(double neg[6], double pos[6]);
   void close();                          // CloseRPC (once)
  private:
-  std::unique_ptr<FRRobot> r_;
+  struct Impl;
+  std::unique_ptr<Impl> r_;
   bool open_ = false;
 };
 

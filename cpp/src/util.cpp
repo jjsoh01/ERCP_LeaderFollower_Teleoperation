@@ -89,6 +89,28 @@ bool file_exists(const std::string& path) {
   return stat(path.c_str(), &st) == 0;
 }
 
+std::string json_str(const std::string& s) {
+  std::string o = "\"";
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': o += "\\\""; break;
+      case '\\': o += "\\\\"; break;
+      case '\n': o += "\\n"; break;
+      case '\r': o += "\\r"; break;
+      case '\t': o += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char b[8];
+          snprintf(b, sizeof b, "\\u%04x", c);
+          o += b;
+        } else {
+          o += (char)c;
+        }
+    }
+  }
+  return o + "\"";
+}
+
 // ---- command line -----------------------------------------------------------
 void Args::flag(const std::string& name, const std::string& help) {
   order_.push_back(name);
@@ -117,6 +139,17 @@ void Args::parse(int argc, char** argv) {
     bool has_val = false;
     if (a == "-h" || a == "--help") {
       usage();
+      std::exit(0);
+    }
+    if (a == "--describe") {   // machine-readable option list (used by the web UI server)
+      std::string o = "{\"prog\": " + json_str(prog_) + ", \"desc\": " + json_str(desc_) + ", \"options\": [";
+      for (size_t k = 0; k < order_.size(); ++k) {
+        const Item& it = items_.at(order_[k]);
+        o += std::string(k ? ", " : "") + "{\"name\": " + json_str(order_[k]) +
+             ", \"flag\": " + (it.is_flag ? "true" : "false") + ", \"default\": " + json_str(it.def) +
+             ", \"help\": " + json_str(it.help) + "}";
+      }
+      printf("%s]}\n", o.c_str());
       std::exit(0);
     }
     auto eq = a.find('=');
