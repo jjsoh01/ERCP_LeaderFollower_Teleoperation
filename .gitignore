@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+# Fairino Python SDK build leftovers (Windows .pyd/.obj, 85 MB)
+fairino/build/
+# C++ build output
+cpp/build/
+build/
+# per-machine tuning saved by the live tuner
+ft_tune.json
+# editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
