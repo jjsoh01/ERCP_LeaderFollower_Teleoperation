@@ -3,6 +3,7 @@ import { Viewer } from './viewer.js';
 // ---- what the left column offers ---------------------------------------------------------
 const MODES = [
   { id: 'drag', prog: 'fr5_ft_drag', t: '핸드가이딩', s: '손으로 끌어서 6자유도 이동', moves: true, fixed: {} },
+  { id: 'teleop', prog: 'fr5_ft_drag', t: '텔레옵', s: '리더를 손으로 끌면 팔로워가 같은 관절 각도로 따라감', moves: true, fixed: { '--follower': '192.168.58.3' } },
   { id: 'dry', prog: 'fr5_ft_drag', t: '센서만 확인', s: '로봇 명령 없이 힘·방향 확인 (--dry)', fixed: { '--dry': true } },
   { id: 'calib', prog: 'fr5_ft_drag', t: '센서 축 보정', s: '로봇이 X·Y로 3 cm 움직인 뒤, 같은 방향으로 손잡이를 밀기', moves: true, fixed: { '--calib-axes': true } },
   { id: 'ident', prog: 'fr5_ft_drag', t: '툴 질량 식별', s: 'J5·J6를 돌려 손잡이 무게·무게중심 학습 (손 떼기)', moves: true, fixed: { '--ident': true } },
@@ -12,6 +13,10 @@ const MODES = [
 ];
 // options that are modes (set by the mode list, not shown)
 const MODE_FLAGS = ['--dry', '--calib-axes', '--ident'];
+// options only for the teleop mode
+const TELEOP_OPTS = ['--follower', '--follow-align', '--follow-speed'];
+// fr5_ft_drag options that also change while it runs (sent as {"cmd": "opt"})
+const LIVE_OPTS = ['--no-trans', '--no-rot', '--rot-axes', '--gain', '--rot-gain', '--z-gain', '--no-antiwobble', '--radius'];
 // options shown in calib / ident (the rest do not apply)
 const ONLY = { calib: ['--ip', '--port', '--rt'], ident: ['--ip', '--port', '--rt'] };
 const LABELS = {
@@ -21,6 +26,7 @@ const LABELS = {
   '--log': 'CSV 로그 파일', '--configs': 'cmdT:gain 목록', '--joint': '흔들 관절', '--amp': '진폭 [deg]',
   '--tm': '한 번 이동 시간 [s]', '--reps': '반복 횟수', '--out': '결과 파일', '--analyse': '저장된 파일만 분석',
   '--list': '시리얼 포트 목록', '--id': '센서 ID', '--rate': '읽기 속도 [Hz]', '--info': '모델/펌웨어 정보',
+  '--follower': '팔로워 IP', '--follow-align': '시작 시 자동 정렬 한도 [deg]', '--follow-speed': '정렬 속도 [deg/s]',
   '--scan': '센서 ID 검색', '--raw': '응답 1개 hex 출력', '--stats': '노이즈 측정 [s]', '--selftest': '오프라인 자가검사',
 };
 const COMMON = ['--gain', '--rot-gain', '--z-gain', '--no-rot', '--no-trans', '--rot-axes', '--radius', '--log',
@@ -71,7 +77,7 @@ const HANDLERS = {
     S.programs = Object.fromEntries(m.programs.map((p) => [p.prog, p]));
     S.schema = m.schema;
     S.sim = m.sim;
-    if (S.sim && !['drag', 'dry', 'check'].includes(S.mode)) S.mode = 'drag';
+    if (S.sim && !['drag', 'teleop', 'dry', 'check'].includes(S.mode)) S.mode = 'drag';
     $('fairino-link').href = `http://${m.ip}/`;
     viewer.loadModel(m.model).then((kind) => { S.modelKind = kind; poseLabel(); });
     logReset(m.log);
@@ -83,11 +89,19 @@ const HANDLERS = {
     const was = S.proc.running;
     S.proc = m;
     if (m.running && !was) { S.procT0 = Date.now(); S.P = null; S.Pstart = null; S.drag = null; viewer.clearTrail(); }
+    if (m.running !== was) { S.fq = null; viewer.setGhostQ(null); renderJoints(); }
     if (!m.running) { S.stopT = 0; $('btn-kill').hidden = true; S.drag = null; viewer.setForce(null); }
+    if (m.running !== was) { S.live = null; renderOptions(); }
     pills(); renderModes(); renderRun(); renderTune(); renderLive();
   },
   log(m) { logAppend(m.text); },
   q(m) {
+    if (m.src === 'follower') {
+      S.fq = m.q; S.fqT = Date.now();
+      viewer.setGhostQ(m.q);
+      renderJoints();
+      return;
+    }
     S.q = m.q; S.qT = Date.now(); S.qSrc = m.src || 'program';
     viewer.setQ(m.q);
     renderJoints();
@@ -96,6 +110,7 @@ const HANDLERS = {
   drag_info(m) { viewer.setGrip(m.grip_mm); S.dry = m.dry; if (m.schema) S.schema = m.schema; },
   drag(m) { S.drag = m; S.wobble = m.wobble; viewer.setForce(m.F); renderLive(); },
   params(m) { S.P = m.P; S.Pstart = m.start; renderTune(); },
+  opts(m) { S.live = m.values; showLiveOpts(); },
   error(m) { toast(m.text, true); },
 };
 
@@ -136,7 +151,8 @@ function pills() {
   }
 }
 function modeTitle() {
-  const m = MODES.find((x) => x.id === S.runMode) || MODES.find((x) => x.prog === S.proc.prog);
+  const m = MODES.find((x) => x.id === S.runMode) ||
+    ((S.proc.cmd || '').includes('--follower') ? MODES.find((x) => x.id === 'teleop') : MODES.find((x) => x.prog === S.proc.prog));
   return m ? m.t : S.proc.prog;
 }
 setInterval(() => { pills(); poseLabel(); }, 500);
@@ -148,7 +164,7 @@ function renderModes() {
   box.classList.toggle('locked', !!S.proc.running);
   for (const m of MODES) {
     if (!S.programs[m.prog]) continue;
-    if (S.sim && !['drag', 'dry', 'check'].includes(m.id)) continue;
+    if (S.sim && !['drag', 'teleop', 'dry', 'check'].includes(m.id)) continue;
     const b = document.createElement('button');
     b.className = 'mode' + (m.id === S.mode ? ' on' : '') + (m.moves ? ' moves' : '');
     b.disabled = !!S.proc.running;
@@ -170,13 +186,16 @@ function renderOptions() {
   $('opt-prog').textContent = mode.prog;
   if (!prog) return;
   const vals = (S.values[mode.prog] ||= {});
-  let opts = prog.options.filter((o) => !MODE_FLAGS.includes(o.name));
+  let opts = prog.options.filter((o) => !MODE_FLAGS.includes(o.name) && (mode.id === 'teleop' || !TELEOP_OPTS.includes(o.name)));
   if (ONLY[mode.id]) opts = opts.filter((o) => ONLY[mode.id].includes(o.name));
-  const common = opts.filter((o) => COMMON.includes(o.name) || ONLY[mode.id]);
+  const common = opts.filter((o) => COMMON.includes(o.name) || ONLY[mode.id] || (mode.id === 'teleop' && TELEOP_OPTS.includes(o.name)));
   const adv = opts.filter((o) => !common.includes(o));
   const row = (o) => {
     const d = document.createElement('div');
     d.className = 'opt';
+    d.dataset.name = o.name;
+    const live = mode.prog === 'fr5_ft_drag' && LIVE_OPTS.includes(o.name);
+    if (live) d.classList.add('live');
     const lab = document.createElement('label');
     lab.textContent = LABELS[o.name] || o.name;
     lab.title = o.name;
@@ -187,21 +206,37 @@ function renderOptions() {
       sw.innerHTML = '<input type="checkbox"><span></span>';
       const cb = sw.querySelector('input');
       cb.checked = !!vals[o.name];
-      cb.onchange = () => { vals[o.name] = cb.checked; saveVals(); renderRun(); };
+      cb.onchange = () => {
+        vals[o.name] = cb.checked; saveVals(); renderRun();
+        if (liveNow()) send({ type: 'cmd', cmd: 'opt', name: o.name, value: cb.checked });
+      };
       d.appendChild(sw);
     } else {
       const inp = document.createElement('input');
       inp.type = 'text';
-      inp.placeholder = o.default || '—';
+      inp.placeholder = (mode.fixed[o.name] ?? o.default) || '—';
       inp.value = vals[o.name] ?? '';
       inp.classList.toggle('set', inp.value !== '');
       inp.oninput = () => { vals[o.name] = inp.value.trim(); inp.classList.toggle('set', inp.value !== ''); saveVals(); renderRun(); };
+      // running: applied on Enter / leaving the field (not per keystroke: "1" of "150" would apply first)
+      inp.onchange = () => {
+        if (!liveNow()) return;
+        const v = inp.value.trim() || o.default;
+        if (v !== '') send({ type: 'cmd', cmd: 'opt', name: o.name, value: v });
+      };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
       d.appendChild(inp);
     }
     const sm = document.createElement('small');
     const code = document.createElement('code');
     code.textContent = o.name;
     sm.append(code, ` ${o.help}`);
+    if (live) {
+      const b = document.createElement('em');
+      b.className = 'livebadge';
+      b.textContent = '실행 중 바로 적용';
+      sm.append(' ', b);
+    }
     d.appendChild(sm);
     return d;
   };
@@ -213,8 +248,37 @@ function renderOptions() {
     adv.forEach((o) => det.appendChild(row(o)));
     box.appendChild(det);
   }
-  box.querySelectorAll('input').forEach((i) => (i.disabled = !!S.proc.running));
+  const ln = liveNow();
+  box.classList.toggle('running', !!S.proc.running);
+  box.querySelectorAll('.opt').forEach((r) => {
+    const can = !S.proc.running || (ln && r.classList.contains('live'));
+    r.querySelectorAll('input').forEach((i) => (i.disabled = !can));
+  });
+  showLiveOpts();
   renderRun();
+}
+// the running program is the hand-guiding loop (not calib / ident) -> live options work
+function liveNow() {
+  const c = S.proc.cmd || '';
+  return !!S.proc.running && S.proc.prog === 'fr5_ft_drag' && curMode().prog === 'fr5_ft_drag' &&
+    !c.includes('--calib-axes') && !c.includes('--ident');
+}
+// show what the program reports it is using now
+function showLiveOpts() {
+  if (!S.live || !liveNow()) return;
+  for (const [name, v] of Object.entries(S.live)) {
+    const r = document.querySelector(`#options .opt[data-name="${name}"]`);
+    if (!r) continue;
+    const i = r.querySelector('input');
+    if (document.activeElement === i) continue;
+    if (i.type === 'checkbox') i.checked = !!v;
+    else {
+      const o = S.programs.fr5_ft_drag.options.find((x) => x.name === name);
+      const def = o && (String(o.default) === String(v) || (o.default === '' ? Number(v) === 0 : Number(o.default) === Number(v)));
+      i.value = def ? '' : v;
+      i.classList.toggle('set', i.value !== '');
+    }
+  }
 }
 function saveVals() { localStorage.setItem('optvals', JSON.stringify(S.values)); }
 
@@ -226,6 +290,7 @@ function buildArgs() {
   if (!prog) return args;
   for (const o of prog.options) {
     if (MODE_FLAGS.includes(o.name)) continue;
+    if (mode.id !== 'teleop' && TELEOP_OPTS.includes(o.name)) continue;
     if (ONLY[mode.id] && !ONLY[mode.id].includes(o.name)) continue;
     const v = vals[o.name];
     if (o.flag ? v === true : v !== undefined && v !== '') args[o.name] = v;
@@ -264,13 +329,16 @@ function renderJoints() {
   if (!t.rows.length) {
     for (let i = 0; i < 6; ++i) {
       const r = t.insertRow();
-      r.innerHTML = `<td>J${i + 1}</td><td></td><td class="bar"><div class="rng"><b></b></div></td>`;
+      r.innerHTML = `<td>J${i + 1}</td><td></td><td class="fq"></td><td class="bar"><div class="rng"><b></b></div></td>`;
     }
   }
   for (let i = 0; i < 6; ++i) {
     const q = S.q ? S.q[i] : NaN;
     const r = t.rows[i];
     r.cells[1].textContent = Number.isFinite(q) ? `${q.toFixed(2)}°` : '—';
+    const fq = S.fq ? S.fq[i] : NaN;   // teleop follower
+    r.cells[2].textContent = Number.isFinite(fq) ? `${fq.toFixed(2)}°` : '';
+    r.cells[2].title = '팔로워';
     const [lo, hi] = QLIM[i];
     const rng = r.querySelector('.rng');
     rng.querySelector('b').style.left = `calc(${Math.min(Math.max((q - lo) / (hi - lo), 0), 1) * 100}% - 1px)`;
@@ -331,6 +399,7 @@ function renderLive() {
     st('이동 거리', f(d?.moved ?? 0), 'mm'), st('회전량', f(d?.rot ?? 0), '°'),
     st('추종 오차', f(d?.lag ?? 0, 2), '°'), st('지연', f(d?.delay ?? 0, 0), 'ms'),
     st('주기 계산', f(d?.ms ?? 0, 2), 'ms'), st('댐핑 배율', d ? `×${d.damp.toFixed(1)}` : '—', d && d.spd < 0.99 ? ` 속도 ×${d.spd.toFixed(2)}` : ''),
+    ...(d?.fol ? [st('팔로워 오차', f(d.fol.lag, 2), '°'), st('팔로워 지연', f(d.fol.delay, 0), 'ms')] : []),
   ].join('');
   const chips = $('limits');
   const lim = d?.limits || [];
@@ -365,25 +434,34 @@ function renderTune() {
         const r = document.createElement('div');
         r.className = 'trow';
         r.dataset.name = n;
-        r.innerHTML = `<span class="name"></span><button data-d="-1">−</button><input type="text"><button data-d="1">+</button><span class="unit"></span>`;
+        r.innerHTML = `<span class="name"></span><button data-d="-1">−</button><input type="text"><button data-d="1">+</button>` +
+          `<input type="range" min="0" max="1000" step="1"><span class="unit"></span>`;
         r.querySelector('.name').innerHTML = `${TUNE_LABEL[n] || n}<small>${n}${it.key ? ' · 키 ' + it.key : ''}</small>`;
         r.querySelector('.unit').textContent = `${it.unit} · ${it.meaning}`;
         r.querySelectorAll('button').forEach((b) => (b.onclick = () => stepParam(it, +b.dataset.d)));
-        const inp = r.querySelector('input');
+        const inp = r.querySelector('input[type=text]');
         inp.onkeydown = (e) => {
-          if (e.key === 'Enter') { setParam(n, parseFloat(inp.value)); inp.blur(); }
-          if (e.key === 'Escape') { inp.blur(); renderTune(); }
+          if (e.key === 'Enter') inp.blur();
+          if (e.key === 'Escape') { inp.dataset.esc = '1'; inp.blur(); }
         };
-        inp.onblur = () => setTimeout(renderTune, 0);
+        inp.onchange = () => { if (!inp.dataset.esc) setParam(n, parseFloat(inp.value)); };
+        inp.onblur = () => { delete inp.dataset.esc; setTimeout(renderTune, 0); };
+        const sl = r.querySelector('input[type=range]');
+        // sent while dragging (at most every 60 ms), last value always sent
+        sl.oninput = () => throttledSet(n, sliderToVal(it, +sl.value));
+        sl.onchange = () => throttledSet(n, sliderToVal(it, +sl.value), true);
         box.appendChild(r);
       }
     }
   }
   box.querySelectorAll('.trow').forEach((r) => {
     const n = r.dataset.name;
-    const inp = r.querySelector('input');
+    const inp = r.querySelector('input[type=text]');
+    const sl = r.querySelector('input[type=range]');
+    const it = byName[n];
     const v = S.P ? S.P[n] : undefined;
     if (document.activeElement !== inp) inp.value = v === undefined ? '' : fmtNum(v);
+    if (document.activeElement !== sl && v !== undefined) sl.value = valToSlider(it, v);
     r.classList.toggle('changed', !!(S.P && S.Pstart && Math.abs(S.P[n] - S.Pstart[n]) > 1e-9 * Math.max(1, Math.abs(S.Pstart[n]))));
     r.querySelectorAll('input, button').forEach((x) => (x.disabled = !live));
   });
@@ -392,6 +470,33 @@ function fmtNum(v) {
   if (v === 0) return '0';
   const a = Math.abs(v);
   return a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : v.toPrecision(3);
+}
+// slider range: start value / 5 .. x5 on a log scale (radius: 0..1500 mm, linear)
+function sliderRange(it) {
+  if (!it.mul) return [it.lo, Math.min(it.hi, 1500)];
+  const ref = S.Pstart?.[it.name] || S.P?.[it.name] || 1;
+  return [Math.max(it.lo, ref / 5), Math.min(it.hi, ref * 5)];
+}
+function sliderToVal(it, s) {
+  const [a, b] = sliderRange(it), t = s / 1000;
+  const v = it.mul ? a * Math.pow(b / a, t) : a + (b - a) * t;
+  return +v.toPrecision(3);
+}
+function valToSlider(it, v) {
+  const [a, b] = sliderRange(it);
+  const t = it.mul ? Math.log(Math.max(v, 1e-12) / a) / Math.log(b / a) : (v - a) / (b - a);
+  return Math.round(1000 * Math.min(1, Math.max(0, t)));
+}
+const pendingSet = {};
+function throttledSet(name, value, force) {
+  const p = (pendingSet[name] ||= { t: 0, timer: 0, v: 0 });
+  p.v = value;
+  const r = S.P && document.querySelector(`#tune .trow[data-name="${name}"] input[type=text]`);
+  if (r) r.value = fmtNum(value);
+  const go = () => { p.t = Date.now(); p.timer = 0; setParam(name, p.v); };
+  clearTimeout(p.timer);
+  if (force || Date.now() - p.t >= 60) go();
+  else p.timer = setTimeout(go, 60 - (Date.now() - p.t));
 }
 function setParam(name, value) {
   if (!Number.isFinite(value)) return renderTune();

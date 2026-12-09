@@ -24,11 +24,22 @@ class Robot {
   // controller soft limits [deg]; 0 = OK
   int soft_limits(double neg[6], double pos[6]);
   void close();                          // CloseRPC (once)
+  // web UI: "src" of the joint values this robot forwards ("" = the main robot, "follower");
+  // set before connect()
+  std::string ui_src;
  private:
   struct Impl;
   std::unique_ptr<Impl> r_;
   bool open_ = false;
 };
+
+// The controller plays ServoJ targets about 0.1 % slower than cmdT: sent every 8.000 ms, the
+// lab FR5 needs ~8.008 ms each, so its command queue grows and the robot follows 1 ms later
+// every second (measured with tests/servo_soak: 74 ms -> 272 ms in 200 s). Long servo loops
+// therefore send every cmdT * SERVO_PACE.
+constexpr double SERVO_PACE = 1.001;
+// Extra stretch while the measured delay is too long: drains the queue (~4 ms per second).
+constexpr double SERVO_DRAIN = 1.005;
 
 // ---- helpers built on Robot (shared by the programs) ---------------------------------
 // SDK writes J1..J3 = 0 when a state packet fails its checksum

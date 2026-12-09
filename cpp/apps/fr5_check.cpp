@@ -267,7 +267,7 @@ int main(int argc, char** argv) {
                extra.c_str(), busy * 1e3, worst * 1e3);
         worst = 0.0;
       }
-      t_next += dt;
+      t_next += dt * SERVO_PACE;   // controller plays ServoJ slightly slower than cmdT
       if (t_next - now() > 0) sleep_until(t_next);
       else t_next = now();
     }

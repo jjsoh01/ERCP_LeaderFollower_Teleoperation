@@ -84,6 +84,8 @@ endforeach()
 # read-only robot connection check (no motion)
 add_executable(robot_probe tests/robot_probe.cpp)
 target_link_libraries(robot_probe PRIVATE ftrobot)
+add_executable(servo_soak tests/servo_soak.cpp)
+target_link_libraries(servo_soak PRIVATE ftrobot)
 
 # web UI server (open http://127.0.0.1:8000); static files in web/
 add_executable(fr5_web apps/fr5_web.cpp)

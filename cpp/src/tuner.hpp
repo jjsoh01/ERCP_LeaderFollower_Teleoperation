@@ -49,6 +49,9 @@ class Tuner {
   bool set(const std::string& name, double value);
   std::string values_json() const;   // {"type": "params", "P": {...}, "start": {...}}
   static std::string schema_json();  // tunable items with unit, meaning, range, step
+  // web UI {"cmd": "opt", "name": "--no-rot", "value": true|"xy"|1.5}: collected here for the
+  // loop to apply (value as text, flags "1"/"0"); the loop clears it
+  std::vector<std::pair<std::string, std::string>> opts;
  private:
   Params& P_;
   Params start_;

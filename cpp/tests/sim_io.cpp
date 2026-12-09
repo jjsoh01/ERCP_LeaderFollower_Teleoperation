@@ -11,7 +11,11 @@
 #include "robot_io.hpp"
 #include "ui_link.hpp"
 
-struct Robot::Impl {};
+// main robot: global command list (compared with Python); a follower (ui_src set) has its own,
+// starting a little away from Q0 so the teleop alignment is exercised
+struct Robot::Impl {
+  std::vector<Vec6> cmd;
+};
 
 namespace {
 const double Q0[6] = {10.5, -75.2, 100.3, -110.0, -80.0, 30.0};
@@ -55,7 +59,7 @@ Wrench FTSensor::set_bias(int n) {
 }
 
 // ---- fake robot ----
-Robot::Robot() {}
+Robot::Robot() : r_(new Impl()) {}
 Robot::~Robot() { close(); }
 int Robot::connect(const std::string&) { open_ = true; return 0; }
 int Robot::enable(int) { return 0; }
@@ -63,16 +67,22 @@ int Robot::mode(int) { return 0; }
 int Robot::servo_start() { return 0; }
 int Robot::servo_end() { return 0; }
 int Robot::servo_j(const Vec6& q, double, double, double) {
-  g_cmd.push_back(q);
-  if (g_cmd.size() % 5 == 0 && ui::active()) {   // web UI (fr5_web --sim): show the fake robot
+  std::vector<Vec6>& cmd = ui_src.empty() ? g_cmd : r_->cmd;
+  cmd.push_back(q);
+  if (cmd.size() % 5 == 0 && ui::active()) {   // web UI (fr5_web --sim): show the fake robot
     Vec6 a = actual_q();
-    ui::send(fmt("{\"type\": \"q\", \"q\": [%.4f, %.4f, %.4f, %.4f, %.4f, %.4f]}", a[0], a[1], a[2], a[3], a[4], a[5]));
+    ui::send(fmt("{\"type\": \"q\"%s, \"q\": [%.4f, %.4f, %.4f, %.4f, %.4f, %.4f]}",
+                 ui_src.empty() ? "" : (", \"src\": \"" + ui_src + "\"").c_str(), a[0], a[1], a[2], a[3], a[4], a[5]));
   }
   return 0;
 }
 Vec6 Robot::actual_q() {
-  if ((int)g_cmd.size() >= LAG) return g_cmd[g_cmd.size() - LAG];
-  return Eigen::Map<const Vec6>(Q0);
+  const std::vector<Vec6>& cmd = ui_src.empty() ? g_cmd : r_->cmd;
+  if ((int)cmd.size() >= LAG) return cmd[cmd.size() - LAG];
+  Vec6 q0 = Eigen::Map<const Vec6>(Q0);
+  if (!ui_src.empty()) q0 += Vec6(6.0, -4.0, 5.0, 3.0, -2.0, 8.0);   // follower starts elsewhere
+  if (!cmd.empty()) return cmd.front();                                   // (alignment ramp)
+  return q0;
 }
 int Robot::soft_limits(double neg[6], double pos[6]) {
   for (int i = 0; i < 6; ++i) {

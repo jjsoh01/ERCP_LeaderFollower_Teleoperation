@@ -12,6 +12,7 @@
 
 namespace {
 constexpr int STATE_PORT = 20004;
+constexpr double SILENT_RECONNECT_S = 2.0;   // no bytes for this long -> drop and reconnect
 // RobotStatePkg byte offsets (fairino/Robot.py; checked against a live packet)
 constexpr size_t OFF_MAIN_CODE = 7;     // int32
 constexpr size_t OFF_SUB_CODE = 11;     // int32
@@ -79,6 +80,7 @@ RobotState StateStream::latest() {
 void StateStream::loop() {
   std::string buf;
   char tmp[16384];
+  double last_rx = 0.0;
   while (run_) {
     if (fd_ < 0) {
       int fd = connect_to(ip_, STATE_PORT, 0.3);
@@ -88,9 +90,18 @@ void StateStream::loop() {
       }
       fd_ = fd;
       buf.clear();
+      last_rx = now();
     }
     ssize_t n = ::recv(fd_, tmp, sizeof tmp, 0);
-    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+      // silent socket (controller rebooted: the old TCP session never closes) -> reconnect
+      if (now() - last_rx > SILENT_RECONNECT_S) {
+        ::close(fd_);
+        fd_ = -1;
+      }
+      continue;
+    }
+    last_rx = now();
     if (n <= 0) {   // closed / error: reconnect (like the Python SDK)
       ::close(fd_);
       fd_ = -1;

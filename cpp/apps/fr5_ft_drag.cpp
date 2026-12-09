@@ -21,7 +21,9 @@
 // Live tuning while it runs (keyboard, English input mode): h = help. Saved values go to
 // ft_tune.json and are loaded automatically next time.
 // UNTESTED on hardware.
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <deque>
 #include <memory>
@@ -84,7 +86,8 @@ constexpr double F_STOP = 60.0;        // [N]
 constexpr double TAU_STOP = 6.0;       // [N·m]
 constexpr double QD_MAX_DEG = 120.0;   // [deg/s] joint speed cap: faster steps are scaled down
 constexpr double TRACK_SLOW_DEG = 2.0; // robot off the commanded path by more -> slow down
-constexpr double DELAY_SLOW_S = 0.28;  // robot following later than this -> slow down
+constexpr double DELAY_SLOW_S = 0.20;  // robot following later than this -> drain the ServoJ queue
+constexpr double DELAY_DRAINED_S = 0.12;   // ... until it is back under this
 constexpr double TRACK_STOP_DEG = 8.0; // actual vs closest recent command -> stop (3 in a row)
 constexpr double LAG_WINDOW_S = 1.0;   // how far back commands are compared
 constexpr double RADIUS_MM = 0.0;      // default for --radius, 0 = off (was 500)
@@ -172,20 +175,29 @@ int main(int argc, char** argv) {
   ap.opt("--cpu", "-1", "pin to this CPU core (-1 = no pin)");
   ap.opt("--log", "", "write a CSV per cycle, e.g. --log j6.csv");
   ap.opt("--z-gain", "1.0", "J6 (tool z) rotation sensitivity multiplier, e.g. 1.5 or 2");
+  ap.opt("--follower", "", "teleop: follower FR5 IP (e.g. 192.168.58.3); it gets the same joint commands");
+  ap.opt("--follow-align", "100", "teleop: largest joint difference [deg] the follower closes by itself at start");
+  ap.opt("--follow-speed", "10", "teleop: follower speed while closing that difference [deg/s]");
   ap.parse(argc, argv);
   install_sigint();
 
   const double dt = 1.0 / RATE_HZ;
-  const bool dry = ap.on("--dry"), no_trans = ap.on("--no-trans"), no_rot = ap.on("--no-rot");
+  const bool dry = ap.on("--dry");
+  bool no_trans = ap.on("--no-trans"), no_rot = ap.on("--no-rot");   // web UI can change them live
 
   std::unique_ptr<FTSensor> ft;
   std::unique_ptr<Robot> robot;
+  std::unique_ptr<Robot> fol;   // teleop follower: copies the leader's joint commands
   FILE* log = nullptr;
   int rc = 0;
   auto cleanup = [&]() {
     if (robot) {
       robot->servo_end();
       robot->close();
+    }
+    if (fol) {
+      fol->servo_end();
+      fol->close();
     }
     if (ft) ft->close();
     if (log) {
@@ -202,8 +214,11 @@ int main(int argc, char** argv) {
     const Vec3 torque_sign(axes.torque_sign[0], axes.torque_sign[1], axes.torque_sign[2]);
     const Vec3 S = SENSOR_ORIGIN_MM / 1000.0, G = GRIP_MM / 1000.0;
     Vec3 rot_mask;
-    const std::string rot_axes = ap.str("--rot-axes");
-    for (int i = 0; i < 3; ++i) rot_mask[i] = (rot_axes.find("xyz"[i]) != std::string::npos && !no_rot) ? 1.0 : 0.0;
+    std::string rot_axes = ap.str("--rot-axes");
+    auto set_mask = [&]() {
+      for (int i = 0; i < 3; ++i) rot_mask[i] = (rot_axes.find("xyz"[i]) != std::string::npos && !no_rot) ? 1.0 : 0.0;
+    };
+    set_mask();
 
     // tunable values: file constants -> ft_tune.json (if saved) -> command-line multipliers
     Params P;
@@ -223,8 +238,8 @@ int main(int argc, char** argv) {
       src = TUNE_FILE;
     }
     if (ap.given("--radius")) P[P_RADIUS] = ap.num("--radius");
-    const double tg = std::max(ap.num("--gain"), 0.1), rg = std::max(ap.num("--rot-gain"), 0.1),
-                 zg = std::max(ap.num("--z-gain"), 0.1);
+    double tg = std::max(ap.num("--gain"), 0.1), rg = std::max(ap.num("--rot-gain"), 0.1),
+           zg = std::max(ap.num("--z-gain"), 0.1);
     P[P_TRANS_DAMP] /= tg;
     P[P_TRANS_MASS] /= tg;
     P[P_TILT_DAMP] /= rg;
@@ -309,6 +324,55 @@ int main(int argc, char** argv) {
           printf("WARNING: J%d = %.1f deg is at its soft limit: it can only move back toward the middle "
                  "(better: move it away first, then restart)\n", i + 1, q_cmd[i]);
     }
+    std::unique_ptr<JointMonitor> mon_f;
+    if (robot && !ap.str("--follower").empty()) {
+      const std::string fip = ap.str("--follower");
+      if (fip == ap.str("--ip")) throw Fatal("--follower is the same IP as the leader (--ip)");
+      fol = std::make_unique<Robot>();
+      fol->ui_src = "follower";
+      if (int err = fol->connect(fip)) {
+        fol.reset();
+        throw Fatal(fmt("cannot connect to the follower at %s (error %d: -2 state port 20004, -4 XML-RPC 20003)",
+                        fip.c_str(), err));
+      }
+      sleep_s(0.5);
+      printf("follower %s RobotEnable/Mode(0): %d %d\n", fip.c_str(), fol->enable(1), fol->mode(0));
+      sleep_s(0.5);
+      if (int err = fol->servo_start()) throw Fatal(fmt("follower ServoMoveStart error %d", err));
+      const Vec6 qf = stable_q(*fol);
+      printf("follower start q: %s\n", vstr(qf, 2).c_str());
+      Vec6 flo, fhi;
+      joint_limits(*fol, flo, fhi);   // both arms must stay inside their own limits
+      q_lo = q_lo.cwiseMax(flo);
+      q_hi = q_hi.cwiseMin(fhi);
+      const Vec6 diff = q_cmd - qf;
+      const double dmax = diff.cwiseAbs().maxCoeff();
+      const double align_max = ap.num("--follow-align");
+      if (dmax > align_max) {
+        std::string s;
+        for (int i = 0; i < 6; ++i) s += fmt("%sJ%d %+.1f", i ? "  " : "", i + 1, diff[i]);
+        throw Fatal(fmt("follower is %.1f deg away from the leader pose (%s; allowed %.0f, --follow-align)\n"
+                        "  -> jog the follower close to the leader pose first (or raise --follow-align, "
+                        "it moves in a straight joint line: check nothing is in the way)",
+                        dmax, s.c_str(), align_max));
+      }
+      for (int i = 0; i < 6; ++i)
+        if (q_cmd[i] < q_lo[i] || q_cmd[i] > q_hi[i])
+          printf("WARNING: J%d = %.1f deg is outside the follower's range %.0f..%.0f\n", i + 1, q_cmd[i], q_lo[i],
+                 q_hi[i]);
+      if (dmax > 0.05) {
+        const double sp = std::clamp(ap.num("--follow-speed"), 1.0, 30.0);
+        printf("follower: moving to the leader pose (%.1f deg at %.0f deg/s, %.1f s) ...\n", dmax, sp, dmax / sp);
+        try {
+          ramp_to(*fol, qf, q_cmd, dt, sp);
+        } catch (const std::runtime_error& e) {
+          throw Fatal(fmt("follower: %s while moving to the leader pose", e.what()));
+        }
+        sleep_s(0.3);
+      }
+      mon_f = std::make_unique<JointMonitor>(q_cmd);
+      printf("teleop: follower %s follows every joint command\n", fip.c_str());
+    }
 
     Vec3 v = Vec3::Zero(), w = Vec3::Zero();           // v: base [m/s], w: tool [rad/s]
     Tuner tuner(P, TUNE_FILE);
@@ -323,6 +387,76 @@ int main(int argc, char** argv) {
     AntiWobble wob, wob_v = make_wob_v();
     Vec3 boost = Vec3::Ones(), boost_v = Vec3::Ones();
     Vec3 v_lp = Vec3::Zero();                           // slow average of v (base frame)
+    auto set_wobble = [&](bool on) {
+      wobble_on = on;
+      boost.setOnes();
+      boost_v.setOnes();
+      wob = AntiWobble();
+      wob_v = make_wob_v();
+      printf("==== anti-wobble %s\n", wobble_on ? "on" : "off");
+    };
+    // current values of the options the web UI can change while running
+    auto send_opts = [&]() {
+      if (!ui::active()) return;
+      ui::send(fmt("{\"type\": \"opts\", \"values\": {\"--no-trans\": %s, \"--no-rot\": %s, \"--rot-axes\": %s, "
+                   "\"--gain\": \"%g\", \"--rot-gain\": \"%g\", \"--z-gain\": \"%g\", \"--no-antiwobble\": %s, "
+                   "\"--radius\": \"%g\"}}",
+                   no_trans ? "true" : "false", no_rot ? "true" : "false", json_str(rot_axes).c_str(), tg, rg, zg,
+                   wobble_on ? "false" : "true", P[P_RADIUS]));
+    };
+    // web UI option change while running; false = not a live option (or a bad value)
+    auto apply_opt = [&](const std::string& name, const std::string& val) -> bool {
+      const bool on = val == "1";
+      char* end = nullptr;
+      const double x = strtod(val.c_str(), &end);
+      const bool num_ok = !val.empty() && end && *end == 0 && std::isfinite(x);
+      if (name == "--no-trans") {
+        no_trans = on;
+        v.setZero();
+        v_lp.setZero();
+        boost_v.setOnes();
+      } else if (name == "--no-rot" || name == "--rot-axes") {
+        if (name == "--no-rot") no_rot = on;
+        else {
+          std::string a;
+          for (char c : std::string("xyz")) if (val.find(c) != std::string::npos) a += c;
+          rot_axes = a;
+        }
+        set_mask();
+        for (int i = 0; i < 3; ++i) if (rot_mask[i] == 0) w[i] = 0.0;
+      } else if (name == "--no-antiwobble") {
+        if (wobble_on == on) set_wobble(!on);
+      } else if (name == "--radius") {
+        if (!num_ok) return false;
+        tuner.set("radius", x);
+      } else if (name == "--gain" || name == "--rot-gain" || name == "--z-gain") {
+        if (!num_ok) return false;
+        const double g = std::clamp(x, 0.1, 10.0);
+        if (name == "--gain") {
+          P[P_TRANS_DAMP] *= tg / g;
+          P[P_TRANS_MASS] *= tg / g;
+          tg = g;
+        } else if (name == "--rot-gain") {
+          P[P_TILT_DAMP] *= rg / g;
+          P[P_TILT_INERTIA] *= rg / g;
+          P[P_J6_DAMP] *= rg / g;
+          P[P_J6_INERTIA] *= rg / g;
+          rg = g;
+        } else {
+          P[P_J6_DAMP] *= zg / g;
+          P[P_J6_INERTIA] *= zg / g;
+          zg = g;
+        }
+      } else {
+        return false;
+      }
+      std::string axes;
+      for (int i = 0; i < 3; ++i) if (rot_mask[i] != 0) axes += "xyz"[i];
+      printf("==== %s -> rotation axes: %s, translation: %s, gains x%g move / x%g rot / x%g J6\n",
+             name.c_str(), axes.empty() ? "none" : axes.c_str(), no_trans ? "off" : "on", tg, rg, zg);
+      return true;
+    };
+    send_opts();
     Mat3 M_j1 = Mat3::Identity();                       // base -> (J1 dir, radial, vertical)
     if (!ap.str("--log").empty()) {
       log = fopen(ap.str("--log").c_str(), "w");
@@ -335,6 +469,9 @@ int main(int argc, char** argv) {
     int miss = 0;
     long n = 0;
     double t_next = now(), worst = 0.0, lag = 0.0;
+    bool draining = false;   // robot follows too late -> send a bit slower until it catches up
+    double lag_f = 0.0, delay_f = 0.0;   // follower: tracking error [deg], delay [ms]
+    int over_f = 0;
     const int status_every = (int)(RATE_HZ / 5);
 
     while (!g_stop) {
@@ -342,12 +479,15 @@ int main(int argc, char** argv) {
       auto acts = tuner.poll();
       if (acts.count("quit")) break;
       if (acts.count("wobble")) {
-        wobble_on = !wobble_on;
-        boost.setOnes();
-        boost_v.setOnes();
-        wob = AntiWobble();
-        wob_v = make_wob_v();
-        printf("==== anti-wobble %s\n", wobble_on ? "on" : "off");
+        set_wobble(!wobble_on);
+        send_opts();
+      }
+      if (!tuner.opts.empty()) {
+        bool any = false;
+        for (const auto& [name, val] : tuner.opts) any |= apply_opt(name, val);
+        tuner.opts.clear();
+        if (any) ui::send(tuner.values_json());
+        send_opts();
       }
       if (acts.count("bias")) {
         printf("==== re-zero: hands off ...\n");
@@ -505,7 +645,39 @@ int main(int argc, char** argv) {
             if (errs[j] <= lag + 0.05) k = j;                  // most recent match
           delay_ms = double(hist.size() - 1 - k) * dt * 1000.0;
           raw_lag = errs.back();
-          if (lag > TRACK_SLOW_DEG || delay_ms > DELAY_SLOW_S * 1000.0) {
+          // follower: same check against the same command history
+          if (fol) {
+            Vec6 qf;
+            if (!mon_f->read(*fol, qf)) {
+              if (mon_f->bad > 25) {
+                printf("follower state stream lost -> stop\n");
+                break;
+              }
+            } else {
+              std::vector<double> ef(hist.size());
+              for (size_t k2 = 0; k2 < hist.size(); ++k2) ef[k2] = (hist[k2] - qf).cwiseAbs().maxCoeff();
+              lag_f = *std::min_element(ef.begin(), ef.end());
+              size_t kf = 0;
+              for (size_t j = 0; j < ef.size(); ++j)
+                if (ef[j] <= lag_f + 0.05) kf = j;
+              delay_f = double(hist.size() - 1 - kf) * dt * 1000.0;
+              over_f = lag_f > TRACK_STOP_DEG ? over_f + 1 : 0;
+              if (over_f >= 3) {
+                printf("follower tracking error %.1f deg -> stop\n", lag_f);
+                printf("  cmd: %s\n", vstr(q_new, 2).c_str());
+                printf("  act: %s\n", vstr(qf, 2).c_str());
+                break;
+              }
+              if (lag_f > TRACK_SLOW_DEG) limits.insert("follower behind");
+            }
+          }
+          // delay: the controller's ServoJ queue has grown -> drain it (sending slower)
+          // instead of lowering the speed cap, which would make the arm feel locked
+          const double d_worst = std::max(delay_ms, fol ? delay_f : 0.0);
+          if (d_worst > DELAY_SLOW_S * 1000.0) draining = true;
+          else if (d_worst < DELAY_DRAINED_S * 1000.0) draining = false;
+          if (draining) limits.insert("queue drain");
+          if (lag > TRACK_SLOW_DEG) {
             spd = std::max(spd * 0.9, 0.1);                    // robot can't keep up: lower the cap
             limits.insert("robot behind");
           } else {
@@ -524,6 +696,14 @@ int main(int argc, char** argv) {
           printf("ServoJ error %d -> stop%s\n", err, err == 29 ? "  (29 = a joint target is past its soft limit)" : "");
           printf("  q: %s\n", vstr(q_new, 2).c_str());
           break;
+        }
+        if (fol) {
+          int ef = fol->servo_j(q_new, dt);
+          if (ef) {
+            printf("follower ServoJ error %d -> stop%s\n", ef,
+                   ef == 29 ? "  (29 = a joint target is past its soft limit)" : "");
+            break;
+          }
         }
         q_cmd = q_new;
         if (n % 50 == 0) R_t = orthonormalize(R_t);
@@ -546,6 +726,7 @@ int main(int argc, char** argv) {
           extra = fmt(" | moved %5.1f mm rot %5.1f deg lag %4.2f deg (raw %4.2f, delay %3.0f ms)", (pG - pG0).norm(),
                       deg(rot_err(R_t, R0).norm()), lag, raw_lag, delay_ms);
           if (spd < 0.99) extra += fmt(" speed x%.2f", spd);
+          if (fol) extra += fmt(" | follower lag %4.2f deg delay %3.0f ms", lag_f, delay_f);
           if (!limits.empty()) {
             extra += " | LIMIT: ";
             bool first = true;
@@ -569,14 +750,14 @@ int main(int argc, char** argv) {
         ui_limits.clear();
         ui::send(fmt("{\"type\": \"drag\", \"F\": [%.2f, %.2f, %.2f], \"T\": [%.3f, %.3f, %.3f], \"v\": %.1f, "
                      "\"w\": %.1f, \"moved\": %.1f, \"rot\": %.1f, \"lag\": %.2f, \"delay\": %.0f, \"spd\": %.2f, "
-                     "\"damp\": %.1f, \"ms\": %.2f, \"wobble\": %s, \"limits\": [%s]}",
+                     "\"damp\": %.1f, \"ms\": %.2f, \"wobble\": %s, \"fol\": %s, \"limits\": [%s]}",
                      f_tool[0], f_tool[1], f_tool[2], tau_g[0], tau_g[1], tau_g[2], v.norm() * 1e3, deg(w.norm()),
                      robot ? (pG - pG0).norm() : 0.0, robot ? deg(rot_err(R_t, R0).norm()) : 0.0, lag, delay_ms, spd,
                      std::max(boost.maxCoeff(), boost_v.maxCoeff()), busy * 1e3, wobble_on ? "true" : "false",
-                     lim.c_str()));
+                     fol ? fmt("{\"lag\": %.2f, \"delay\": %.0f}", lag_f, delay_f).c_str() : "null", lim.c_str()));
       }
 
-      t_next += dt;
+      t_next += dt * (draining ? SERVO_DRAIN : SERVO_PACE);   // see SERVO_PACE in robot_io.hpp
       if (t_next - now() > 0) sleep_until(t_next);
       else t_next = now();
     }

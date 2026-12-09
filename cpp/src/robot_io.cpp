@@ -145,6 +145,7 @@ struct Robot::Impl {
   // ---- state stream ----
   StateStream state;
   double t_ui = 0.0;
+  std::string ui_src;
 
   ~Impl() { shutdown(); }
 
@@ -217,9 +218,10 @@ struct Robot::Impl {
       state.on_packet([this](const RobotState& st) {
         if (st.t - t_ui < UI_PERIOD_S) return;
         t_ui = st.t;
-        char b[256];
-        snprintf(b, sizeof b, "{\"type\": \"q\", \"q\": [%.4f, %.4f, %.4f, %.4f, %.4f, %.4f]}", st.q[0], st.q[1],
-                 st.q[2], st.q[3], st.q[4], st.q[5]);
+        char b[300];
+        snprintf(b, sizeof b, "{\"type\": \"q\"%s%s%s, \"q\": [%.4f, %.4f, %.4f, %.4f, %.4f, %.4f]}",
+                 ui_src.empty() ? "" : ", \"src\": \"", ui_src.c_str(), ui_src.empty() ? "" : "\"", st.q[0],
+                 st.q[1], st.q[2], st.q[3], st.q[4], st.q[5]);
         ui::send(b);
       });
     return state.start(ip, 1.5);
@@ -239,6 +241,7 @@ Robot::~Robot() { close(); }
 // error codes: -2 state port (20004) unreachable / no packets, -4 XML-RPC (20003) failed
 int Robot::connect(const std::string& ip) {
   r_->ip = ip;
+  r_->ui_src = ui_src;
   if (!r_->start_state()) {
     r_->shutdown();
     return -2;

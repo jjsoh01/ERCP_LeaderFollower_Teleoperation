@@ -43,7 +43,15 @@ cpp/build/fr5_web --sim       # try it without hardware: fake robot + scripted s
 - The 3D view shows the robot pose live: from the state port 20004 while nothing runs, and from the
   running program while it drives the robot (the server lets go of 20004 first).
 - While hand-guiding runs: live F/T, speeds, active limits, and every tuning value can be changed
-  (same as the keys; Save writes `ft_tune.json`). Program output and key input are in the bottom panel.
+  with the slider (applied while dragging) or by typing a value (applied on Enter / leaving the field);
+  Save writes `ft_tune.json`. Options marked "실행 중 바로 적용" (`--no-trans`, `--no-rot`, `--rot-axes`,
+  `--gain`, `--rot-gain`, `--z-gain`, `--no-antiwobble`, `--radius`) also change while it runs; the
+  others take effect at the next Run. Program output and key input are in the bottom panel.
+- Teleop mode = `fr5_ft_drag --follower 192.168.58.3`: the follower FR5 gets every joint command the
+  leader gets (same 125 Hz loop). At start it moves to the leader pose by itself only if every joint
+  is within `--follow-align` (100 deg) at `--follow-speed` (10 deg/s); otherwise the run refuses: jog
+  it closer first. Both arms use the tighter of their soft limits; a follower ServoJ error, lost
+  state stream or 8 deg tracking error stops both. The 3D view shows the follower see-through blue.
 - Listens on 127.0.0.1 only and rejects pages from other sites; no remote access.
 - Server: `apps/fr5_web.cpp` (HTTP + WebSocket, runs programs in a pseudo-terminal).
   Programs talk to it through `src/ui_link.*` only when started by it; from a terminal nothing changes.

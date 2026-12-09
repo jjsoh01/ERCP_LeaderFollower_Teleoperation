@@ -264,6 +264,12 @@ std::set<std::string> Tuner::poll() {
       else if (cmd == "revert") { P_ = start_; changed = true; printf("==== reverted to the start values\n"); }
       else if (cmd == "quit" || cmd == "bias" || cmd == "wobble") acts.insert(cmd);
       else if (cmd == "params") changed = true;
+      else if (cmd == "opt") {
+        const Json& v = j.at("value");
+        std::string val = v.t == Json::Bool ? (v.b ? "1" : "0")
+                          : v.t == Json::Num ? fmt("%g", v.n) : v.t == Json::Str ? v.s : "";
+        opts.emplace_back(j.at("name").s, val);
+      }
     } catch (const std::exception&) {
     }
   }
